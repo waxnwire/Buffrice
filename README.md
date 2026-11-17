@@ -1,6 +1,8 @@
 # buffrice (v0.9)
 
-A norns recreation of **Buff rice** by Uli Reuter, a SonicBirth plugin from about 2006.
+A norns recreation of **Buff rice** by Uli Reuter, a SonicBirth plugin from around 2006.
+I used to use this in AudioMulch for processing live acoustic instruments.
+LLM was used to read the original 32bit VST that is no 
 The core algorithm was read directly from the original `model.sbc` circuit file.
 
 ## Install
@@ -56,8 +58,6 @@ pages of the same rice; the RICE page hides the bar because the output meter use
 
 Extra ENVELOPE shortcuts: **K1 + K3** deletes the selected point, **K1 + K2** resets the selected
 curve to its default shape.
-
-Everything is also in the PARAMETERS menu (MIDI-mappable, saved in PSETs).
 
 ## The RICE page: a performance view
 
