@@ -12,8 +12,8 @@ local M = {}
 
 B.reg = {}
 
-local function register(r, base, id, kind)
-  table.insert(B.reg[r], {base = base, id = id, kind = kind, mixer = C.MIXER_IDS[base] and true or false})
+local function register(r, base, id, kind, def)
+  table.insert(B.reg[r], {base = base, id = id, kind = kind, def = def, mixer = C.MIXER_IDS[base] and true or false})
 end
 
 -- Every param action also calls K.touch, which shows a toast ("R1 WIN START 0.32") on the RICE view --
@@ -26,7 +26,7 @@ local function add_control(r, base, name, spec, on_set)
     on_set(v)
     if not base:match("^w%d") then K.touch(r, name, string.format("%.2f", v)) end
   end)
-  register(r, base, id, "control")
+  register(r, base, id, "control", spec.default)
 end
 
 local function add_option(r, base, name, options, default, on_set)
@@ -36,7 +36,7 @@ local function add_option(r, base, name, options, default, on_set)
     on_set(v)
     K.touch(r, name, tostring(options[v]))
   end)
-  register(r, base, id, "option")
+  register(r, base, id, "option", default)
 end
 
 -- create all params (call once, from init, before params:bang)
@@ -55,6 +55,25 @@ function M.create()
       if S.quiet == 0 then K.notify(string.format("DRY SEND %s %.2f", string.upper(ab), v)) end
       K.dirty()
     end)
+  end
+
+  -- tools for chasing clicks in the buffers (README: "Buffer tools")
+  params:add_group("buffer tools", 7)
+  params:add_option("buffrice_fresh", "window plays", {"recorded part", "whole buffer (old)"}, 1)
+  params:set_action("buffrice_fresh", function(v) engine.fresh_mode(v == 1 and 1 or 0) end)
+  params:add_control("buffrice_dump_slices", "print: slices", controlspec.new(8, 256, "lin", 1, 64))
+  local function dump(which)
+    return function()
+      if not S.booted then return end                       -- trigger params may fire during params:bang
+      engine.dump(which, math.floor(params:get("buffrice_dump_slices") + 0.5))
+      print("buffrice: printing buffers; the numbers appear in maiden's sclang tab (after a moment)")
+    end
+  end
+  params:add_trigger("buffrice_dump_all", "print all buffers")
+  params:set_action("buffrice_dump_all", dump(0))
+  for r = 1, C.NUM_RICE do
+    params:add_trigger("buffrice_dump_" .. r, "print rice " .. r .. " buffers A+B")
+    params:set_action("buffrice_dump_" .. r, dump(r))
   end
 
   for r = 1, C.NUM_RICE do
@@ -162,6 +181,7 @@ end
 function M.finish()
   K.quietly(params.bang, params)
   engine.fx_rescan(0)                            -- (re)look for the fx mod's send buses
+  S.booted = true
   for r = 1, C.NUM_RICE do
     K.send_env(r, 1)
     K.send_env(r, 2)

@@ -1,4 +1,4 @@
-// Engine_BuffRice v0.9
+// Engine_BuffRice v0.9.1
 // A norns recreation of Uli Reuter's "Buff rice" (SonicBirth plugin, ~2006),
 // extended with probabilistic ratios, per-grain jitter/skip and two modulators per rice.
 //
@@ -24,6 +24,17 @@
 //   * Two drawable window envelopes per rice (A and B). "morph" crossfades A -> B
 //     (0 = only A, 1 = only B) and is also a modulation destination, so a modulator
 //     can sweep the grain shape between the two curves.
+//
+// v0.9.1: stale audio in the buffers, and a way to look at them
+//   * Each record pass starts at frame 0 and writes only for as long as the record phase lasts (record share of
+//     the cycle / toggle hz, at most len). The rest of the buffer is NOT touched, so whatever an earlier pass
+//     (with different settings) left there stays for good. If the window reaches into it, it plays old audio
+//     and the step where fresh audio meets old audio is a pop.
+//   * freshMode 1 (default): the window is a fraction of the RECORDED part of each buffer (the frames the last
+//     pass wrote, latched when the voice starts playing), so it can never reach stale audio. freshMode 0 is the
+//     old behaviour (a fraction of the whole len). engine.fresh_mode(1|0)
+//   * The recorded stretch now fades out over its last 8 ms, so fresh audio never ends in an abrupt step.
+//   * engine.dump(rice, slices) prints each buffer's peak per slice to the SuperCollider log (rice 0 = all).
 //
 // v0.9 additions: sends to the norns "fx" mod (Send A and Send B)
 //   * Each rice has two send levels (sendA, sendB). They tap the rice's FINAL stereo signal: after its
@@ -86,6 +97,7 @@ Engine_BuffRice : CroneEngine {
 	var <synths, <bufsA, <bufsB, <envBufs, <envPts;   // envBufs[rice] = [bufA, bufB], envPts likewise
 	var <ratioArr, <weightArr, <amtArr;
 	var <drySynth, <dummyBus, <sendIdx, <inIdx, rescanTask;   // fx mod sends
+	var <lenVals;                                             // last len (seconds) sent for each rice, for dump
 
 	*new { arg context, doneCallback;
 		^super.new(context, doneCallback);
@@ -97,6 +109,7 @@ Engine_BuffRice : CroneEngine {
 		var paramMap;
 
 		synths  = Array.newClear(numRice);
+		lenVals = Array.fill(numRice, 1.0);
 		bufsA   = Array.newClear(numRice);
 		bufsB   = Array.newClear(numRice);
 		envBufs = Array.fill(numRice, { Array.newClear(2) });
@@ -132,6 +145,7 @@ Engine_BuffRice : CroneEngine {
 			hpf = 22.9, pan = 0, len = 1, sawUni = 0,
 			inSel = 0, mute = 0, master = 1, freeze = 0,
 			sendA = 0, sendB = 0, sendABus = 0, sendBBus = 0,
+			freshMode = 1,
 			jitStart = 0, jitEnd = 0, skip = 0, loopFade = 0.5,
 			ratios = #[0.25, 0.5, 1, 2, 4, -1, 1, 1, 1, 1, 1, 1, 1],
 			weights = #[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -202,7 +216,7 @@ Engine_BuffRice : CroneEngine {
 			cum = weights.integrate;             // running sum of the ratio weights
 
 			voice = { |buf, u|
-				var saw, x, rec, play, playK, recK, count, run;
+				var saw, x, rec, play, playK, recK, count, run, endTaper, recFrames, winF;
 				var rnd, idx, ratio, jS, jE, skipG, envPos;
 				var a, b, region, dirSign, spd, rev, fadeLen, cycle, rate, cz, g, wF, w2F, w, w2, ph, snd, envv;
 
@@ -223,9 +237,21 @@ Engine_BuffRice : CroneEngine {
 				jE = Latch.kr(TRand.kr(-1, 1, playK) * jitEnd, playK);
 				skipG = Latch.kr((TRand.kr(0, 1, playK) >= skip), playK);
 
+				// ---- record: refill the buffer from frame 0 each time recording starts ----
+				count = Sweep.kr(recK, SampleRate.ir);                     // frames since this record pass began
+				run = recK * (count < lenFramesK) * (1 - freeze);          // freeze = 1 stops recording
+				// x rises to 0 at the end of the record phase: fade the recorded audio out over its last 8 ms, so the
+				// fresh part never ends in an abrupt step against whatever lies beyond it in the buffer
+				endTaper = ((0 - x) / (0.008 * 2 * (1 - ovM) * tsM).max(0.0001)).clip(0, 1);
+				RecordBuf.ar(in * endTaper, buf, 0, 1, 0, run, 0, recK, 0);
+				// frames the last pass actually wrote, latched when this voice starts playing
+				recFrames = Latch.kr(count.min(lenFramesK), playK).max(64);
+				// freshMode 1: the window is a fraction of the RECORDED part (never stale audio); 0: of the whole len (old)
+				winF = (K2A.ar(recFrames) * freshMode) + (lenFrames * (1 - freshMode));
+
 				// ---- window geometry (frames) ----
-				a = (wsM + jS).clip(0, 1) * lenFrames;
-				b = (weM + jE).clip(0, 1) * lenFrames;
+				a = (wsM + jS).clip(0, 1) * winF;
+				b = (weM + jE).clip(0, 1) * winF;
 				region = (b - a).abs.max(64);    // window length R in frames
 				dirSign = ((b >= a) * 2) - 1;    // end < start => reversed
 				spd = wspeed * ratio * ((cents * 0.0005776226504666211).exp);
@@ -239,11 +265,6 @@ Engine_BuffRice : CroneEngine {
 				envv = (BufRd.ar(1, envBufA, envPos, 0, 2) * (1 - morphM))
 				     + (BufRd.ar(1, envBufB, envPos, 0, 2) * morphM);
 				envv = Lag.ar(envv * play * skipG, lagGate);   // tiny lag: de-clicks hard gate edges and envelope edits
-
-				// ---- record: refill buffer from frame 0 each time recording starts ----
-				count = Sweep.kr(recK, SampleRate.ir);
-				run = recK * (count < lenFramesK) * (1 - freeze);   // freeze = 1 stops recording
-				RecordBuf.ar(in, buf, 0, 1, 0, run, 0, recK, 0);
 
 				// ---- play: restart when playing begins, then loop the window with a crossfaded loop point ----
 				// ph = position inside one repeat (0..1). wF = forward window coordinate (L..R):
@@ -353,6 +374,7 @@ Engine_BuffRice : CroneEngine {
 			this.addCommand(pm[0], "if", { |msg|
 				var i = (msg[1].asInteger - 1).clip(0, numRice - 1);
 				synths[i].set(pm[1], msg[2]);
+				if(pm[0] == "len") { lenVals[i] = msg[2] };
 			});
 		};
 
@@ -361,6 +383,11 @@ Engine_BuffRice : CroneEngine {
 		this.addCommand("dry_send_b", "f", { |msg| drySynth.set(\sendB, msg[1]) });
 		// engine.fx_rescan(0): look for the fx mod's send buses again (the argument is ignored)
 		this.addCommand("fx_rescan", "i", { |msg| this.resolveSends });
+
+		// engine.fresh_mode(1|0): 1 = windows are fractions of the RECORDED part of each buffer (no stale audio), 0 = old behaviour
+		this.addCommand("fresh_mode", "i", { |msg| synths.do({ |s| s.set(\freshMode, msg[1]) }) });
+		// engine.dump(rice, slices): print each buffer's peak per slice to the SuperCollider log (rice 0 = all four)
+		this.addCommand("dump", "ii", { |msg| this.dumpBuffers(msg[1].asInteger, msg[2].asInteger) });
 
 		// engine.master(level): one level for all rices (set on every synth)
 		this.addCommand("master", "f", { |msg|
@@ -395,6 +422,31 @@ Engine_BuffRice : CroneEngine {
 			amtArr[i][m][d] = msg[4];
 			synths[i].set(if(m == 0, \amt1, \amt2), amtArr[i][m]);
 		});
+	}
+
+	// Print what is in a rice's two buffers to the SuperCollider log (maiden's sclang tab): for each buffer, `slices`
+	// numbers = the peak (largest |sample|, both channels) of each equal slice of the first len seconds. A tail of
+	// non-zero slices after silence is stale audio. (Reading the buffer back takes a moment: results appear after it.)
+	dumpBuffers { |idx, slices|
+		var rices = if(idx <= 0) { (0..(numRice - 1)) } { [(idx - 1).clip(0, numRice - 1)] };
+		slices = slices.clip(8, 512);
+		rices.do { |i|
+			[bufsA[i], bufsB[i]].do { |buf, vi|
+				var frames = (lenVals[i] * context.server.sampleRate).asInteger.clip(64, buf.numFrames);
+				buf.getToFloatArray(0, frames * 2, 0.01, 8, { |arr|
+					var per = (frames / slices).asInteger.max(1);
+					var peaks = Array.fill(slices, { |s|
+						var m = 0.0;
+						var from = s * per * 2;
+						var to = (((s + 1) * per * 2) - 1).min(arr.size - 1);
+						if(from <= to) { (from..to).do({ |j| m = m.max(arr[j].abs) }) };
+						m.round(0.001)
+					});
+					("buffrice r" ++ (i + 1) ++ " buffer " ++ ["A", "B"][vi] ++ ": " ++ frames ++ " frames (" ++ lenVals[i].round(0.01) ++ " s), peak of each of " ++ slices ++ " equal slices:").postln;
+					peaks.postln;
+				});
+			};
+		};
 	}
 
 	// the index of a bus given as a Bus or a plain number (nil for anything else)

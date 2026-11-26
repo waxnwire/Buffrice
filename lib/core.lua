@@ -27,6 +27,7 @@ local S = {
   last_hz = {},       -- last mod rate sent for clock-synced modulators
   dirty_screen = true,
   dirty_grid = true,
+  booted = false,     -- true once init has finished (trigger params must not fire before that)
   frame = 0,          -- counts ui ticks (~30 per second); the RICE view uses it for timing
   toast = nil,        -- {text, expire}: the last grid / MIDI action, shown by the RICE view's toast layer
   quiet = 0,          -- > 0 while WE are changing params (encoders, grid, snapshots): no toasts for those
@@ -175,10 +176,36 @@ function K.sync_loop()
 end
 
 -- ---- factory presets and ratio sets ----------------------------------------------------------------
+-- put every grain / pitch / modulator param of rice r back to its default (never the mixer strip)
+function K.reset_sound(r)
+  S.suppress_w = true
+  for _, e in ipairs(B.reg[r]) do
+    if not e.mixer and e.def ~= nil then params:set(e.id, e.def) end
+  end
+  S.suppress_w = false
+  K.send_weights(r)
+end
+
 function K.apply_preset(r, i)
   local pr = C.PRESETS[i]
+  if pr.reset then K.reset_sound(r) end                  -- the new-style presets are complete sounds
+  if pr.set then params:set(K.pid(r, "set"), pr.set) end
+  if pr.weights then                                     -- ratio weights by bar label, e.g. {["1"] = 0.5, ["R"] = 0.1}
+    local set = K.cur_set(r)
+    S.suppress_w = true
+    for k = 1, C.NSLOTS do params:set(K.wid(r, k), 0) end
+    for label, w in pairs(pr.weights) do
+      local found = false
+      for k, l in ipairs(set.l) do
+        if l == label then params:set(K.wid(r, k), w); found = true end
+      end
+      if not found then print("buffrice preset '" .. pr.name .. "': no ratio bar labelled " .. label .. " in set " .. set.name) end
+    end
+    S.suppress_w = false
+    K.send_weights(r)
+  end
   for k, v in pairs(pr) do
-    if k ~= "name" then params:set(K.pid(r, k), v) end
+    if k ~= "name" and k ~= "reset" and k ~= "set" and k ~= "weights" then params:set(K.pid(r, k), v) end
   end
   S.preset_i[r] = i
 end

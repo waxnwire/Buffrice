@@ -1,8 +1,6 @@
-# buffrice (v0.9)
+# buffrice (v0.9.1)
 
-A norns recreation of **Buff rice** by Uli Reuter, a SonicBirth plugin from around 2006.
-I used to use this in AudioMulch for processing live acoustic instruments.
-LLM was used to read the original 32bit VST that is no 
+A norns recreation of **Buff rice** by Uli Reuter, a SonicBirth plugin from about 2006.
 The core algorithm was read directly from the original `model.sbc` circuit file.
 
 ## Install
@@ -58,6 +56,8 @@ pages of the same rice; the RICE page hides the bar because the output meter use
 
 Extra ENVELOPE shortcuts: **K1 + K3** deletes the selected point, **K1 + K2** resets the selected
 curve to its default shape.
+
+Everything is also in the PARAMETERS menu (MIDI-mappable, saved in PSETs).
 
 ## The RICE page: a performance view
 
@@ -248,7 +248,7 @@ input. Each is driven by its own saw wave (`toggle hz`; voice A is offset from B
 
 - The saw is scaled by `overlap`, then passed through the envelope.
 - While the scaled saw is <= 0 the voice **records** (silent). Otherwise it **plays**,
-  looping between `win start` and `win end` (fractions of `buf len`) at the final speed.
+  looping between `win start` and `win end` (fractions of the **recorded part** of the buffer: see Buffer tools) at the final speed.
   `win end` < `win start` plays backwards; a negative speed also reverses.
 - A + B -> highpass -> out gain -> pan.
 
@@ -378,7 +378,52 @@ Shapes: sine, tri, saw, square, s&h, smooth (random), walk.
 loco, reverz3, tiny shy stutter bot, fragmentolettes, Darth asthma. K2 / K3 on PARAMS step through
 them for the selected rice (they only touch the original controls).
 
+There are **16 more presets** (soft focus, deep sea, slow smear, reverse pad, half-time drag, tape wobble, wow and flutter,
+glass octaves, pentatonic rain, bubble bath, stutter gate, cut-up, skipping disc, chip shimmer, ping pong, granular fog),
+defined at the end of the preset list in `lib/config.lua` with a small `add(...)` helper. Unlike the original five they are
+complete sounds: they reset the rice's grain / pitch / modulator settings first (never the mixer strip), and can set the
+ratio set, ratio weights (by bar label) and the two modulators.
+
+## Buffer tools: stale audio, clicks, and how to look inside
+
+**How a buffer fills.** Each rice has two buffers; every cycle one records, then plays. A record pass starts writing at
+frame 0 and writes only for as long as the record phase lasts: *(record share of the cycle) / `toggle hz`* seconds, never more
+than `buf len`. **The rest of the buffer is not touched.** It holds zeros at start, and afterwards whatever an earlier
+pass left there when the settings were different (a slower `toggle hz`, another overlap or `buf len`, a different preset, a
+modulator moving them). That old audio stays until a pass happens to be long enough to overwrite it.
+
+**Why that clicks.** If the window reaches past the refreshed part it plays old audio, or silence, there, and the step
+where fresh audio meets it is a click once per loop. In a simulation with the default settings a quarter of the play
+time is silence; with the original preset `loco` (at `buf len` 1 s) it is 99%, because only 0.2 s of that second is re-recorded.
+
+**The fix: `window plays`** (PARAMETERS > buffer tools)
+- **recorded part** (default): `win start` / `win end` are fractions of what the last pass actually recorded, so the window
+  can never reach stale audio. The recorded stretch also fades out over its last 8 ms, so fresh audio never ends in a step.
+  `buf len` is now the *longest* recording a buffer keeps; the window follows the record time, which comes from
+  `toggle hz` and `overlap`.
+- **whole buffer (old)**: the previous behaviour, for comparison. If your sound is made with matched settings
+  (`buf len` about equal to the refreshed time) the two are the same.
+
+**Printing the buffers.** In PARAMETERS > buffer tools: `print: slices` (8-256, default 64), `print rice N buffers A+B` and
+`print all buffers`. The result appears a moment later in maiden's **sclang** tab: a line per buffer, then an array of
+numbers, the peak (largest absolute sample, both channels) of each equal slice of the first `buf len` seconds:
+
+```
+buffrice r1 buffer A: 48000 frames (1 s), peak of each of 64 equal slices:
+[ 0.153, 0.171, 0.0, 0.0, 0.0, ... ]
+```
+
+How to read it: after you stop the input, the freshly recorded slices fall to 0. Slices that are still non-zero further along
+are **stale audio**. Print again after changing `toggle hz` or `overlap` to see where the refreshed part ends.
+
 ## Changes
+
+**v0.9.1**
+- **Stale-audio fix:** windows now follow the recorded part of each buffer (switchable: `window plays`), and the recorded
+  stretch fades out over its last 8 ms. This removes the clicks at the seam between fresh and old audio and the silent
+  stretches that came from windows reaching into never-recorded buffer.
+- **Buffer tools:** print each rice's buffers A and B as an array of slice peaks to maiden (`engine.dump`).
+- Includes the 16 new presets and the preset helper code (`K.reset_sound`, label-based `weights`).
 
 **v0.9**
 - **Sends to the norns fx mod** (Send A / Send B): per-rice `send A` / `send B`, plus a dry (raw input) send to A and B.
@@ -477,6 +522,8 @@ Checked off-device:
 - the RICE view is tested against the engine's rules (ratio draws and sizes, skips, direction, sparks, crossfade,
   warble, envelope brightness), every layer and option, the meter polls, draw-call budgets, and a 20-second
   random fuzz (no NaN); real frames drawn by the Lua were rendered and inspected;
+- the buffer fill and the fix were simulated sample by sample (stale audio after a settings change, the click at the
+  seam, matched-`len` equivalence); the new engine code passes bracket and name checks but has **not been compiled**;
 - the SENDS page and every send parameter are tested (engine commands and arguments, levels, clamps, K2 / K3,
   toasts, scenes vs sound snapshots); the real fx mod was **not** available to test against;
 - the engine source passes static checks for duplicate / undeclared names;

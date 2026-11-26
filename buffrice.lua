@@ -1,4 +1,4 @@
--- buffrice  v0.9
+-- buffrice  v0.9.1
 -- after Uli Reuter's "Buff rice" (SonicBirth, ~2006)
 --
 -- 4 rices, each a pair of alternating capture/loop buffers on the live input.

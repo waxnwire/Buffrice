@@ -56,6 +56,89 @@ C.PRESETS = {
   {name = "Darth asthma",    win_start = 0.080, win_end = 0.674, win_speed = 0.064, toggle_speed = 0.571, overlap = 0.289,  hpf = 22.9, phase = 0},
 }
 
+-- ===== NEW PRESETS: paste right after the closing } of C.PRESETS in lib/config.lua =====
+-- Each new preset is a complete "sound": it first puts the rice's grain / pitch / modulator settings back to
+-- their defaults (never the mixer strip: input, level, in gain, pan, sends, mute, solo, freeze), then applies
+-- the lines below. Any rice param can be a key (its id without the "r1_" prefix, see C.PARAMS), plus:
+--   set = 1..4                ratio set: 1 octaves, 2 oct+5ths, 3 pentatonic, 4 chromatic
+--   weights = {["1"] = 0.5}   ratio weights by bar label ("R" = reverse); every other bar is set to 0
+--   mod(1, "smooth", 0.4, {speed = 0.1})   modulator 1 or 2: shape, rate in Hz, amounts by destination
+-- NOTE on len: each cycle only re-records the START of the buffer (for  record share / toggle hz  seconds); the
+-- rest keeps older (or no) audio. So unless a preset gives its own len, add() sets len to just under that time,
+-- which makes every window play fresh audio.
+local DEST  = {speed = 1, wstart = 2, wend = 3, overlap = 4, phase = 5, toggle = 6, pan = 7, hpf = 8, level = 9, morph = 10}
+local SHAPE = {sine = 1, tri = 2, saw = 3, square = 4, sh = 5, smooth = 6, walk = 7}
+
+local function mod(m, shape, rate, amounts, step, pull)    -- amounts: -1..1 per destination; step / pull are for "walk"
+  local t = {["m" .. m .. "_shape"] = assert(SHAPE[shape], "unknown shape " .. shape), ["m" .. m .. "_rate"] = rate}
+  for dest, a in pairs(amounts) do t["m" .. m .. "_a" .. assert(DEST[dest], "unknown destination " .. dest)] = a end
+  if step then t["m" .. m .. "_step"] = step end
+  if pull then t["m" .. m .. "_pull"] = pull end
+  return t
+end
+
+local function add(name, ...)                              -- name: 16 characters max (that is all the screen shows)
+  local p = {name = name, reset = true}
+  for _, part in ipairs({...}) do for k, v in pairs(part) do p[k] = v end end
+  if not p.len then                                        -- seconds of fresh audio recorded in every cycle
+    local ov, hz = p.overlap or 0.29, p.toggle_speed or 0.57
+    local fresh = (1 - 2 * ov) / (2 * (1 - ov)) / hz
+    p.len = math.max(0.05, math.min(4, math.floor(fresh * 95) / 100))
+  end
+  table.insert(C.PRESETS, p)
+end
+
+-- smooth and washy
+add("soft focus",   {toggle_speed = 0.25, overlap = 0.25, phase = 3.14, win_start = 0.10, win_end = 0.90, loop_fade = 1,
+                     jit_start = 0.05, jit_end = 0.05, hpf = 60, weights = {["1"] = 0.5, ["2"] = 0.3, [".5"] = 0.2}},
+                    mod(1, "smooth", 0.15, {speed = 0.12}))
+add("deep sea",     {set = 1, toggle_speed = 0.12, overlap = 0.30, win_start = 0.05, win_end = 0.95, loop_fade = 1, morph = 0.4,
+                     weights = {[".25"] = 0.4, [".5"] = 0.6}},
+                    mod(1, "walk", 0.3, {speed = 0.25}, 0.4, 0.15), mod(2, "smooth", 0.1, {wstart = 0.15}))
+add("slow smear",   {toggle_speed = 0.08, overlap = 0.30, win_start = 0, win_end = 1, win_speed = 0.5, loop_fade = 1, hpf = 30,
+                     weights = {["1"] = 1}},
+                    mod(1, "smooth", 0.07, {speed = 0.10, wstart = 0.20}))
+add("reverse pad",  {toggle_speed = 0.30, overlap = 0.30, win_start = 0.80, win_end = 0.15, loop_fade = 0.9, hpf = 40,
+                     weights = {["1"] = 0.5, [".5"] = 0.3, ["1.5"] = 0.2}},
+                    mod(1, "smooth", 0.2, {speed = 0.15}))
+add("half-time drag", {toggle_speed = 0.5, overlap = 0.30, win_speed = 0.5, win_start = 0.10, win_end = 0.80, loop_fade = 0.6,
+                     weights = {["1"] = 0.6, ["2"] = 0.2, [".5"] = 0.2}},
+                    mod(1, "smooth", 0.25, {speed = 0.2}))
+
+-- tape and pitch
+add("tape wobble",  {toggle_speed = 0.5, overlap = 0.30, win_start = 0.05, win_end = 0.80, loop_fade = 0.8, hpf = 40, weights = {["1"] = 1}},
+                    mod(1, "smooth", 0.6, {speed = 0.35}), mod(2, "sine", 5.5, {speed = 0.06}))
+add("wow and flutter", {toggle_speed = 0.5, overlap = 0.30, win_start = 0.02, win_end = 0.95, loop_fade = 0.8, weights = {["1"] = 1}},
+                    mod(1, "smooth", 0.3, {speed = 0.8}), mod(2, "sine", 7, {speed = 0.08}))
+add("glass octaves", {set = 1, toggle_speed = 0.6, overlap = 0.30, win_start = 0.10, win_end = 0.90, loop_fade = 0.9, jit_start = 0.08,
+                     jit_end = 0.08, hpf = 300, weights = {["1"] = 0.2, ["2"] = 0.5, ["4"] = 0.3}},
+                    mod(1, "smooth", 0.4, {speed = 0.10}))
+add("pentatonic rain", {set = 3, toggle_speed = 1.2, overlap = 0.20, win_start = 0.20, win_end = 0.50, loop_fade = 0.5, jit_start = 0.10,
+                     jit_end = 0.10, skip = 0.20, morph = 0.7, hpf = 200, weights = {["0"] = 0.3, ["4"] = 0.2, ["7"] = 0.3, ["12"] = 0.2}})
+add("bubble bath",  {set = 3, toggle_speed = 0.8, overlap = 0.35, win_start = 0.10, win_end = 0.70, loop_fade = 0.7, morph = 0.8,
+                     weights = {["0"] = 0.3, ["2"] = 0.2, ["7"] = 0.3, ["-12"] = 0.2}},
+                    mod(1, "smooth", 0.8, {morph = 0.3}))
+
+-- rhythmic and glitchy
+add("stutter gate", {toggle_speed = 1.1, overlap = 0.10, win_start = 0.10, win_end = 0.40, loop_fade = 0.05, skip = 0.25,
+                     jit_start = 0.02, jit_end = 0.02, weights = {["1"] = 0.7, ["2"] = 0.3}},
+                    mod(1, "square", 4.4, {level = 0.5}))
+add("cut-up",       {toggle_speed = 1.0, overlap = 0.20, win_start = 0.10, win_end = 0.35, loop_fade = 0, jit_start = 0.30, jit_end = 0.30,
+                     skip = 0.35, weights = {["1"] = 0.3, ["2"] = 0.3, ["1.5"] = 0.2, ["R"] = 0.2}},
+                    mod(1, "sh", 3, {wstart = 0.5}))
+add("skipping disc", {toggle_speed = 1.0, overlap = 0.10, win_start = 0.15, win_end = 0.27, loop_fade = 0, skip = 0.15, jit_start = 0.02,
+                     jit_end = 0.02, hpf = 150, weights = {["1"] = 1}},
+                    mod(1, "sh", 1.1, {wstart = 0.5, wend = 0.5}))
+add("chip shimmer", {set = 1, toggle_speed = 2, overlap = 0.10, win_start = 0.05, win_end = 0.20, loop_fade = 0.2,
+                     jit_start = 0.05, jit_end = 0.05, hpf = 500, weights = {["2"] = 0.3, ["4"] = 0.7}})
+add("ping pong",    {toggle_speed = 1.0, overlap = 0.05, phase = 3.14, win_start = 0.15, win_end = 0.55, loop_fade = 0.7,
+                     weights = {["1"] = 0.7, ["2"] = 0.3}},
+                    mod(1, "tri", 0.5, {pan = 0.8}))
+add("granular fog", {toggle_speed = 1.5, overlap = 0.40, win_start = 0.20, win_end = 0.80, loop_fade = 0.6, jit_start = 0.45,
+                     jit_end = 0.45, skip = 0.50, weights = {["1"] = 0.4, ["2"] = 0.2, [".5"] = 0.2, ["1.5"] = 0.2}},
+                    mod(1, "walk", 1.5, {wstart = 0.5}, 0.5, 0.1))
+
+
 -- ---- envelopes ---------------------------------------------------------------------------
 -- Two curves per rice. Points are {x, y} in 0..1, sorted by x.
 -- A = the original Buff rice window, B = a "bubbling" shape to morph toward.
